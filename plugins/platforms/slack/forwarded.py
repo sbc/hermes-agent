@@ -98,83 +98,6 @@ def iter_forwarded_attachments(
             yield mapping
 
 
-def forwarded_attachment_text_values(attachment: Any) -> list[str]:
-    """Return unique readable text fields from an attachment and nested message."""
-    mapping = _as_mapping(attachment)
-    if mapping is None:
-        return []
-    values: list[str] = []
-    seen: set[str] = set()
-    for source in _message_sources(mapping):
-        for key in ("pretext", "title", "text", "fallback"):
-            value = source.get(key)
-            if not value:
-                continue
-            rendered = str(value).strip()
-            if rendered and rendered not in seen:
-                seen.add(rendered)
-                values.append(rendered)
-        fields = source.get("fields")
-        if isinstance(fields, (list, tuple)):
-            for field in fields:
-                field_mapping = _as_mapping(field)
-                if field_mapping is None:
-                    continue
-                for key in ("title", "value"):
-                    value = field_mapping.get(key)
-                    if not value:
-                        continue
-                    rendered = str(value).strip()
-                    if rendered and rendered not in seen:
-                        seen.add(rendered)
-                        values.append(rendered)
-    return values
-
-
-def forwarded_attachment_title(attachment: Any) -> str:
-    mapping = _as_mapping(attachment)
-    if mapping is None:
-        return ""
-    for source in _message_sources(mapping):
-        value = source.get("title")
-        if value:
-            return str(value).strip()
-    return ""
-
-
-def forwarded_attachment_link(attachment: Any) -> str:
-    mapping = _as_mapping(attachment)
-    if mapping is None:
-        return ""
-    for source in _message_sources(mapping):
-        for key in ("from_url", "title_link", "url"):
-            value = source.get(key)
-            if value:
-                return str(value).strip()
-    return ""
-
-
-def forwarded_attachment_author(attachment: Any) -> str:
-    mapping = _as_mapping(attachment)
-    if mapping is None:
-        return ""
-    for source in _message_sources(mapping):
-        for key in ("author_name", "username", "user_name"):
-            value = source.get(key)
-            if value:
-                return str(value).strip()
-        author = _as_mapping(source.get("author"))
-        if author:
-            for key in ("name", "display_name", "id"):
-                value = author.get(key)
-                if value:
-                    return str(value).strip()
-        author_id = source.get("author_id")
-        if author_id:
-            return str(author_id).strip()
-    return ""
-
-
 def forwarded_attachment_block_sets(attachment: Any) -> list[list[Mapping[str, Any]]]:
     """Return ``blocks``/``message_blocks`` payloads from all message objects."""
     mapping = _as_mapping(attachment)
@@ -273,24 +196,16 @@ def merge_slack_files(
     return merged
 
 
-def forwarded_attachment_has_file_reference(attachment: Any) -> bool:
-    """Return whether a forwarded attachment has a URL or resolvable file id."""
-    mapping = _as_mapping(attachment)
-    if mapping is None:
-        return False
-    for source in _message_sources(mapping):
-        files = source.get("files")
-        if not isinstance(files, (list, tuple)):
-            continue
-        for file_obj in files:
-            file_mapping = _as_mapping(file_obj)
-            if file_mapping is None:
-                continue
-            has_url = any(file_mapping.get(key) for key in _FILE_URL_FIELDS)
-            can_resolve = (
-                file_mapping.get("file_access") == "check_file_info"
-                and any(file_mapping.get(key) for key in _FILE_ID_FIELDS)
-            )
-            if has_url or can_resolve:
-                return True
-    return False
+def normalize_forwarded_attachment(attachment: dict) -> dict:
+    """Project SDK message envelopes onto the upstream renderer's attachment shape."""
+    result = dict(attachment)
+    for source in _message_sources(attachment):
+        for key, value in source.items():
+            if value and not result.get(key):
+                result[key] = value
+    result["author_id"] = forwarded_author_id(attachment)
+    block_sets = forwarded_attachment_block_sets(attachment)
+    result["blocks"] = [block for blocks in block_sets for block in blocks]
+    result["message_blocks"] = []
+    result["files"] = merge_slack_files(None, [attachment])
+    return result

@@ -6,7 +6,8 @@ import pytest
 
 from gateway.config import PlatformConfig
 from gateway.platforms.event import MessageType
-from plugins.platforms.slack.adapter import SlackAdapter
+from plugins.platforms.slack.adapter import SlackAdapter, _extract_text_from_slack_blocks
+from plugins.platforms.slack.adapter_forwarded import append_forwards
 from tests.gateway import test_slack as slack_tests
 
 adapter = slack_tests.adapter
@@ -594,12 +595,12 @@ class TestForwardedSlackMessages:
         )
 
         rendered = adapter.handle_message.await_args.args[0].text
-        assert "[Forwarded Slack message" in rendered
+        assert f"[{'Forwarded' if flag == 'is_share' else 'Linked'} Slack message" in rendered
         assert "Original incident report" in rendered
         assert "The staging deploy is waiting for approval." in rendered
         assert rendered.count("The staging deploy is waiting for approval.") == 1
         assert "Link: https://workspace.slack.com/archives/C123/p123" in rendered
-        assert "[End forwarded Slack message]" in rendered
+        assert "[End of forwarded message]" in rendered
 
     @pytest.mark.asyncio
     async def test_forwarded_text_can_come_only_from_message_blocks(self, adapter):
@@ -696,12 +697,13 @@ class TestForwardedSlackMessages:
         assert "An earlier Hermes answer should not repeat." not in rendered
 
     @pytest.mark.asyncio
-    async def test_self_preview_uses_the_bot_id_for_that_workspace(self, adapter):
+    async def test_explicit_cross_workspace_forward_survives_own_preview_suppression(self, adapter):
         adapter._team_bot_user_ids = {"T_ONE": "U_ONE", "T_TWO": "U_TWO"}
         await adapter._handle_slack_message(
             self._event(
                 {
                     "is_msg_unfurl": True,
+                    "is_share": True,
                     "author_id": "U_TWO",
                     "text": "A message from the other workspace bot.",
                 },
@@ -734,7 +736,7 @@ class TestForwardedSlackMessages:
             "text": "Use the staged rollout procedure.",
         }
 
-        live = adapter._append_link_unfurls("review this", [attachment], bot_uid="U_BOT")
+        live = append_forwards("review this", [attachment], _extract_text_from_slack_blocks, {"U_BOT"})
         history = adapter._render_message_text(
             {"text": "review this", "attachments": [attachment]}, bot_uid="U_BOT"
         )
@@ -807,7 +809,7 @@ class TestForwardedSlackMessages:
         )
 
         rendered = adapter.handle_message.await_args.args[0].text
-        assert "Slack did not include readable text or an accessible file." in rendered
+        assert "Forwarded Slack message from Alice is present but its content is not available" in rendered
 
     @pytest.mark.asyncio
     async def test_forwarded_text_does_not_become_command_arguments(self, adapter):
@@ -875,7 +877,7 @@ async def test_sdk_message_block_envelope_preserves_forwarded_content():
             },
         }],
     }
-    live = adapter._append_link_unfurls("review this", [attachment], bot_uid="U_BOT")
+    live = append_forwards("review this", [attachment], _extract_text_from_slack_blocks, {"U_BOT"})
     history = adapter._render_message_text({"attachments": [attachment]}, bot_uid="U_BOT")
     with patch.object(adapter, "_download_slack_file", new=AsyncMock(return_value="/tmp/chart.png")):
         media, _, _, _ = await adapter._collect_inbound_media(
